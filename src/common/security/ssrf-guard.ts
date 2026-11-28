@@ -252,6 +252,8 @@ const NEVER_REACHABLE_V4_RANGES: ReadonlyArray<readonly [string, number]> = [
   ['0.0.0.0', 8],
   ['127.0.0.0', 8],
   ['169.254.0.0', 16],
+  // Cloud metadata services that live inside a range this scope otherwise opens: Alibaba Cloud's sits in CGNAT space.
+  ['100.100.100.200', 32],
   ['224.0.0.0', 4],
   ['240.0.0.0', 4],
 ];
@@ -259,7 +261,10 @@ const NEVER_REACHABLE_V6_RANGES: ReadonlyArray<readonly [string, number]> = [
   ['::', 128],
   ['::1', 128],
   ['fe80::', 10],
+  ['fec0::', 10], // deprecated site-local (RFC 3879): no cluster hands it out
   ['ff00::', 8],
+  // AWS IMDS over IPv6 sits in ULA space (fd00:ec2::254); the whole fd00:ec2::/32 is AWS's link-local services block.
+  ['fd00:ec2::', 32],
 ];
 
 const NEVER_REACHABLE_V4 = new BlockList();

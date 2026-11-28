@@ -20,6 +20,11 @@ describe('isBlockedAddress never-reachable scope', () => {
     '::ffff:7f00:1',
     '2002:7f00:1::',
     '64:ff9b::a9fe:a9fe',
+    // Cloud metadata services that sit inside ranges a cluster uses: AWS IMDS over IPv6 in ULA space, Alibaba Cloud
+    // in CGNAT space. Deprecated site-local stays refused too.
+    'fd00:ec2::254',
+    '100.100.100.200',
+    'fec0::1',
     'not-an-ip',
   ];
   const allowed = [
