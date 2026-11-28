@@ -24,8 +24,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Release the fork image and chart
+  # Two jobs so that neither token can do both: the one that may write to the repository runs no
+  # third-party image, and the one that hands its token to the helm image can only write packages.
+  version:
+    name: Take the next fork version
     # The branch filter above also matches a pull request whose head branch is called main, so the
     # event is checked too. The repository is named because this file reaches any fork of the fork.
     if: >-
@@ -36,7 +38,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -71,12 +74,25 @@ jobs:
           fi
           echo "version=${tag#fork-v}" >> "$GITHUB_OUTPUT"
 
+  publish:
+    name: Publish the fork image tag and chart
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
       - name: Set up Docker Buildx
-        if: steps.version.outputs.version != ''
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Login to GitHub Container Registry
-        if: steps.version.outputs.version != ''
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
@@ -84,28 +100,51 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Tag the image CI built for this commit
-        if: steps.version.outputs.version != ''
         env:
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           image="ghcr.io/${REPO,,}"
-          docker buildx imagetools create --tag "$image:$VERSION" "$image:${SHA:0:7}"
+          digest() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -er .digest; }
+          built="$(digest "$image:${SHA:0:7}")"
+          # A published version never moves, also when its git tag was deleted and the number came up
+          # again. A re-run finds its own image and carries on; only an explicit "not found" is free.
+          if found="$(docker buildx imagetools inspect "$image:$VERSION" 2>&1)"; then
+            published="$(digest "$image:$VERSION")"
+            if [ "$published" != "$built" ]; then
+              echo "::error::$image:$VERSION is already published as $published, not $built"
+              exit 1
+            fi
+          elif grep -qi 'not found' <<< "$found"; then
+            docker buildx imagetools create --tag "$image:$VERSION" "$image@$built"
+          else
+            echo "::error::could not tell whether $image:$VERSION exists: $found"
+            exit 1
+          fi
 
       - name: Publish the chart
-        if: steps.version.outputs.version != ''
         env:
           OWNER: ${{ github.repository_owner }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
+          # Same rule as the image. A chart package is not byte-reproducible, so an existing one is kept:
+          # the image step above has already refused a version that belongs to another commit.
+          chart="ghcr.io/${OWNER,,}/charts/openwa:$VERSION"
+          if found="$(docker buildx imagetools inspect --raw "$chart" 2>&1)"; then
+            echo "::notice::$chart is already published"
+            exit 0
+          elif ! grep -qi 'not found' <<< "$found"; then
+            echo "::error::could not tell whether $chart exists: $found"
+            exit 1
+          fi
           out="$(mktemp -d)"
           chmod 777 "$out"
-          helm() {
-            docker run --rm -v "$PWD/charts:/charts:ro" -v "$out:/out" \
-              -v "$HOME/.docker/config.json:/registry.json:ro" alpine/helm:4.2.3 "$@"
-          }
-          helm package /charts/openwa --version "$VERSION" --app-version "$VERSION" -d /out
-          helm push "/out/openwa-$VERSION.tgz" "oci://ghcr.io/${OWNER,,}/charts" --registry-config /registry.json
+          # Pinned by digest because the push is handed the registry credential; a tag can be moved.
+          helm=alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b
+          docker run --rm --network none -v "$PWD/charts:/charts:ro" -v "$out:/out" "$helm" \
+            package /charts/openwa --version "$VERSION" --app-version "$VERSION" -d /out
+          docker run --rm -v "$out:/out:ro" -v "$HOME/.docker/config.json:/registry.json:ro" "$helm" \
+            push "/out/openwa-$VERSION.tgz" "oci://ghcr.io/${OWNER,,}/charts" --registry-config /registry.json
