@@ -466,7 +466,7 @@ for (const [label, args] of [
     `podSelector ${JSON.stringify(podSelector)} against the StatefulSet selector ${JSON.stringify(stsSelector)}`,
   );
 
-  const dnsRule = doc => /protocol: UDP\s+port: 53[\s\S]*?protocol: TCP\s+port: 53/.test(doc);
+  const dnsRule = doc => /port: 53\s+protocol: UDP[\s\S]*?port: 53\s+protocol: TCP/.test(doc);
   const nodeLocal = netpol(
     renderValues(['networkPolicy:', '  enabled: true', '  dns:', '    to:', '      - ipBlock:', '          cidr: 169.254.20.10/32'].join('\n')),
   );
