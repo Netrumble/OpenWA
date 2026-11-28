@@ -11,7 +11,7 @@ Helm chart for [OpenWA](https://github.com/rmyndharis/OpenWA) — WhatsApp API.
 ## Install
 
 ```bash
-helm install openwa ./charts/openwa \
+helm install openwa oci://ghcr.io/netrumble/charts/openwa --version 0.32.1-netrumble.1 \
   --set secretEnv.API_MASTER_KEY=$(openssl rand -base64 32)
 ```
 
@@ -20,6 +20,11 @@ emptied, and stores it in `/app/data/.api-key` on the PVC: the `secretEnv.API_MA
 it never prints, or a generated key when that was left empty. Setting it later, on a release that already has
 keys, seeds nothing, though a value under 32 characters or a known placeholder still stops the boot. The
 post-install NOTES show how to read the key.
+
+Every commit on `main` that passes CI is released as `<version>-netrumble.N`: a `fork-v*` git tag, the image
+`ghcr.io/netrumble/openwa` and the chart `oci://ghcr.io/netrumble/charts/openwa`, which deploys that image. Name the
+version, since Helm skips pre-release versions otherwise. A chart installed from a checkout needs `image.tag` set to a
+released version.
 
 ## Configuration
 

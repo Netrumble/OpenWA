@@ -1,0 +1,150 @@
+name: Fork release
+
+# After CI passes on a main commit, gives that commit the next fork version (<package.json
+# version>-netrumble.N), a fork-v* git tag, a version tag on the image, and a Helm chart of the same
+# version. Nothing is rebuilt: ci.yml publishes every main commit as ghcr.io/<repo>:<short sha>, for
+# amd64 and arm64, and the version tag points at that digest. release.yml is not used for it: that is
+# the full upstream release, Docker Hub included.
+#
+# The chart is packaged with the version as its appVersion, which is what its image tag defaults to,
+# so chart and image always match and nothing has to be committed back to main.
+#
+# To retry a failed or cancelled run, re-run it: a commit that already holds a tag keeps its version.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-image
+  cancel-in-progress: false
+
+jobs:
+  # Two jobs so that neither token can do both: the one that may write to the repository runs no
+  # third-party image, and the one that hands its token to the helm image can only write packages.
+  version:
+    name: Take the next fork version
+    # The branch filter above also matches a pull request whose head branch is called main, so the
+    # event is checked too. The repository is named because this file reaches any fork of the fork.
+    if: >-
+      github.repository == 'Netrumble/OpenWA' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      # The git tag is taken first and reserves the number: creating a ref that exists fails, so two
+      # runs can never publish different images under one version.
+      - name: Take the next version
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          base="$(jq -er .version package.json)"
+          prefix="fork-v$base-netrumble."
+          tags="$(gh api --paginate "repos/$REPO/git/matching-refs/tags/$prefix" \
+            --jq '.[] | "\(.ref) \(.object.sha)"')"
+          tag="$(awk -v sha="$SHA" '$2 == sha { sub("refs/tags/", "", $1); print $1; exit }' <<< "$tags")"
+          if [ -z "$tag" ]; then
+            # CI runs finish in any order: an older commit must not take a higher number.
+            head="$(gh api "repos/$REPO/commits/main" --jq .sha)"
+            if [ "$head" != "$SHA" ]; then
+              echo "::notice::$SHA is no longer the head of main ($head); its run releases instead"
+              exit 0
+            fi
+            last="$(sed -nE 's/^[^ ]*-netrumble\.([0-9]+) .*/\1/p' <<< "$tags" | sort -n | tail -1)"
+            tag="$prefix$(( ${last:-0} + 1 ))"
+            gh api "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA" > /dev/null
+          fi
+          echo "version=${tag#fork-v}" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish the fork image tag and chart
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag the image CI built for this commit
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${REPO,,}"
+          digest() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -er .digest; }
+          built="$(digest "$image:${SHA:0:7}")"
+          # A published version never moves, also when its git tag was deleted and the number came up
+          # again. A re-run finds its own image and carries on; only an explicit "not found" is free.
+          if found="$(docker buildx imagetools inspect "$image:$VERSION" 2>&1)"; then
+            published="$(digest "$image:$VERSION")"
+            if [ "$published" != "$built" ]; then
+              echo "::error::$image:$VERSION is already published as $published, not $built"
+              exit 1
+            fi
+          elif grep -qi 'not found' <<< "$found"; then
+            docker buildx imagetools create --tag "$image:$VERSION" "$image@$built"
+          else
+            echo "::error::could not tell whether $image:$VERSION exists: $found"
+            exit 1
+          fi
+
+      - name: Publish the chart
+        env:
+          OWNER: ${{ github.repository_owner }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Same rule as the image. A chart package is not byte-reproducible, so an existing one is kept:
+          # the image step above has already refused a version that belongs to another commit.
+          chart="ghcr.io/${OWNER,,}/charts/openwa:$VERSION"
+          if found="$(docker buildx imagetools inspect --raw "$chart" 2>&1)"; then
+            echo "::notice::$chart is already published"
+            exit 0
+          elif ! grep -qi 'not found' <<< "$found"; then
+            echo "::error::could not tell whether $chart exists: $found"
+            exit 1
+          fi
+          out="$(mktemp -d)"
+          chmod 777 "$out"
+          # Pinned by digest because the push is handed the registry credential; a tag can be moved.
+          helm=alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b
+          docker run --rm --network none -v "$PWD/charts:/charts:ro" -v "$out:/out" "$helm" \
+            package /charts/openwa --version "$VERSION" --app-version "$VERSION" -d /out
+          docker run --rm -v "$out:/out:ro" -v "$HOME/.docker/config.json:/registry.json:ro" "$helm" \
+            push "/out/openwa-$VERSION.tgz" "oci://ghcr.io/${OWNER,,}/charts" --registry-config /registry.json
