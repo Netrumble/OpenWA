@@ -55,6 +55,21 @@ secretChecksumAnnotation: true
 # chart-managed one. When set, secretEnv is ignored and no Secret is created.
 existingSecret: ""
 
+# DNS domain of the cluster. Change it only if the cluster does not use cluster.local.
+clusterDomain: cluster.local
+
+# Outbound SSRF allowlist. Both settings end up in SSRF_ALLOWED_HOSTS in the ConfigMap, merged with
+# env.SSRF_ALLOWED_HOSTS if you set that too (a value under secretEnv still wins, as for any key).
+ssrf:
+  # Adds ".svc.<clusterDomain>" to SSRF_ALLOWED_HOSTS, so webhooks (and media fetches) can reach
+  # any Service of the cluster, in any namespace, including namespaces created later. Loopback,
+  # link-local (cloud metadata) and reserved addresses stay refused. Any key allowed to register a
+  # webhook can then POST to every Service, OpenWA's own included, so a webhook that calls the send
+  # endpoint can loop. Off by default.
+  allowClusterServices: false
+  # More entries for SSRF_ALLOWED_HOSTS: exact host names, or suffixes with a leading dot.
+  allowedHosts: []
+
 service:
   type: ClusterIP
   port: 80

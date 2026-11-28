@@ -5,6 +5,12 @@ metadata:
   labels:
     {{- include "openwa.labels" . | nindent 4 }}
 data:
+  {{- $ssrfAllowedHosts := include "openwa.ssrfAllowedHosts" . }}
   {{- range $key, $value := .Values.env }}
+  {{- if ne $key "SSRF_ALLOWED_HOSTS" }}
   {{ $key }}: {{ include "openwa.envValue" $value }}
+  {{- end }}
+  {{- end }}
+  {{- if $ssrfAllowedHosts }}
+  SSRF_ALLOWED_HOSTS: {{ $ssrfAllowedHosts | quote }}
   {{- end }}

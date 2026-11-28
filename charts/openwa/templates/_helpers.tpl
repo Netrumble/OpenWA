@@ -56,3 +56,24 @@ rejects or misreads. Whole numbers are printed as integers; anything else is quo
 {{- . | quote -}}
 {{- end -}}
 {{- end }}
+
+{{/*
+SSRF_ALLOWED_HOSTS as the ConfigMap writes it: the entries of env.SSRF_ALLOWED_HOSTS, then ssrf.allowedHosts, then
+".svc.<clusterDomain>" when ssrf.allowClusterServices is on, trimmed, blanks dropped and each entry kept once in the
+order first seen. Empty when there is nothing, so the default render carries no key at all.
+*/}}
+{{- define "openwa.ssrfAllowedHosts" -}}
+{{- $out := list -}}
+{{- $env := .Values.env | default dict -}}
+{{- $ssrf := .Values.ssrf | default dict -}}
+{{- $entries := splitList "," (toString (get $env "SSRF_ALLOWED_HOSTS")) -}}
+{{- range ($ssrf.allowedHosts | default list) }}{{ $entries = append $entries (toString .) }}{{ end -}}
+{{- if $ssrf.allowClusterServices -}}
+{{- $entries = append $entries (printf ".svc.%s" (.Values.clusterDomain | default "cluster.local")) -}}
+{{- end -}}
+{{- range $entries }}
+{{- $h := trim . }}
+{{- if and $h (not (has $h $out)) }}{{ $out = append $out $h }}{{ end }}
+{{- end -}}
+{{- join "," $out -}}
+{{- end }}

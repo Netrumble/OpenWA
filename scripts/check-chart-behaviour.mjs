@@ -403,6 +403,47 @@ for (const [label, args] of [
   check(`rejects-${label.replaceAll(/[= ]/g, '-').toLowerCase()}`, failedCleanly, detail);
 }
 
+// SSRF_ALLOWED_HOSTS is assembled from three places (env, ssrf.allowedHosts and the cluster-Services switch), so the
+// ConfigMap must carry it once, de-duplicated, and not at all by default: a chart that writes an empty or doubled key
+// either changes nothing or lets the later copy silently win.
+{
+  const ssrfKeys = out => {
+    const cm = byKind(out, 'ConfigMap')[0] ?? '';
+    return [...cm.matchAll(/^ {2}SSRF_ALLOWED_HOSTS:\s*"?([^"\n]*)"?$/gm)].map(m => m[1]);
+  };
+  const byDefault = ssrfKeys(render());
+  check(
+    'ssrf-default-untouched',
+    byDefault.length === 0,
+    byDefault.length ? `the default render writes SSRF_ALLOWED_HOSTS=${JSON.stringify(byDefault)}` : 'no SSRF_ALLOWED_HOSTS by default',
+  );
+
+  const on = ssrfKeys(render('--set', 'ssrf.allowClusterServices=true'));
+  const domain = ssrfKeys(render('--set', 'ssrf.allowClusterServices=true', '--set', 'clusterDomain=k8s.internal'));
+  check(
+    'ssrf-cluster-services',
+    on.length === 1 && on[0] === '.svc.cluster.local' && domain.length === 1 && domain[0] === '.svc.k8s.internal',
+    `allowClusterServices renders ${JSON.stringify(on)}, with clusterDomain=k8s.internal ${JSON.stringify(domain)}`,
+  );
+
+  const union = ssrfKeys(
+    renderValues(
+      [
+        'env:',
+        '  SSRF_ALLOWED_HOSTS: "minio, .svc.cluster.local"',
+        'ssrf:',
+        '  allowClusterServices: true',
+        '  allowedHosts: [minio, gotenberg]',
+      ].join('\n'),
+    ),
+  );
+  check(
+    'ssrf-union',
+    union.length === 1 && union[0] === 'minio,.svc.cluster.local,gotenberg',
+    `env + ssrf.allowedHosts + allowClusterServices render ${JSON.stringify(union)}`,
+  );
+}
+
 // Bounded /tmp emptyDir sizeLimit must be present on the StatefulSet volume.
 {
   const sts = byKind(render(), 'StatefulSet')[0] ?? '';
