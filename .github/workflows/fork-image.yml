@@ -1,20 +1,20 @@
-name: Fork image
+name: Fork release
 
-# Gives an image CI already built a fixed version tag for the Helm chart to pin (image.tag in
-# charts/openwa/values.yaml). Nothing is rebuilt: ci.yml publishes every main commit as
-# ghcr.io/<repo>:<short sha>, for amd64 and arm64, and this points a version tag at that same
-# digest. release.yml is not used for it: that is the full upstream release, Docker Hub included.
+# After CI passes on a main commit, gives that commit the next fork version (<package.json
+# version>-netrumble.N), a fork-v* git tag, a version tag on the image, and a Helm chart of the same
+# version. Nothing is rebuilt: ci.yml publishes every main commit as ghcr.io/<repo>:<short sha>, for
+# amd64 and arm64, and the version tag points at that digest. release.yml is not used for it: that is
+# the full upstream release, Docker Hub included.
 #
-# Push a tag such as fork-v0.32.1-netrumble.1, or run it by hand on main with that version.
+# The chart is packaged with the version as its appVersion, which is what its image tag defaults to,
+# so chart and image always match and nothing has to be committed back to main.
+#
+# To retry a failed or cancelled run, re-run it: a commit that already holds a tag keeps its version.
 on:
-  push:
-    tags: ['fork-v*']
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Image tag to publish, e.g. 0.32.1-netrumble.1
-        required: true
-        type: string
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
@@ -24,57 +24,88 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  promote:
-    name: Tag the fork image
-    # The workflow file reaches any fork or a merge upstream; only this repository has the image.
-    if: github.repository == 'Netrumble/OpenWA'
+  release:
+    name: Release the fork image and chart
+    # The branch filter above also matches a pull request whose head branch is called main, so the
+    # event is checked too. The repository is named because this file reaches any fork of the fork.
+    if: >-
+      github.repository == 'Netrumble/OpenWA' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      actions: read
-      contents: read
+      contents: write
       packages: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      # The git tag is taken first and reserves the number: creating a ref that exists fails, so two
+      # runs can never publish different images under one version.
+      - name: Take the next version
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          base="$(jq -er .version package.json)"
+          prefix="fork-v$base-netrumble."
+          tags="$(gh api --paginate "repos/$REPO/git/matching-refs/tags/$prefix" \
+            --jq '.[] | "\(.ref) \(.object.sha)"')"
+          tag="$(awk -v sha="$SHA" '$2 == sha { sub("refs/tags/", "", $1); print $1; exit }' <<< "$tags")"
+          if [ -z "$tag" ]; then
+            # CI runs finish in any order: an older commit must not take a higher number.
+            head="$(gh api "repos/$REPO/commits/main" --jq .sha)"
+            if [ "$head" != "$SHA" ]; then
+              echo "::notice::$SHA is no longer the head of main ($head); its run releases instead"
+              exit 0
+            fi
+            last="$(sed -nE 's/^[^ ]*-netrumble\.([0-9]+) .*/\1/p' <<< "$tags" | sort -n | tail -1)"
+            tag="$prefix$(( ${last:-0} + 1 ))"
+            gh api "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA" > /dev/null
+          fi
+          echo "version=${tag#fork-v}" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
+        if: steps.version.outputs.version != ''
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Login to GitHub Container Registry
+        if: steps.version.outputs.version != ''
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Promote the image CI built for this commit
+      - name: Tag the image CI built for this commit
+        if: steps.version.outputs.version != ''
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          VERSION_INPUT: ${{ inputs.version }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          version="${VERSION_INPUT:-${GITHUB_REF_NAME#fork-v}}"
-          # A fork suffix is required, so this can never take the name of an upstream release.
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-netrumble\.[0-9]+$ ]]; then
-            echo "::error::version must look like 0.32.1-netrumble.1"
-            exit 1
-          fi
-          # ci.yml pushes the commit image before its smoke tests run, so the image existing is not
-          # enough: the whole push run on main has to have passed.
-          passed="$(gh run list --repo "$REPO" --workflow ci.yml --commit "$GITHUB_SHA" --branch main \
-            --event push --status success --json databaseId --jq length)"
-          if [ "$passed" = 0 ]; then
-            echo "::error::no successful CI push run on main for $GITHUB_SHA; wait for it, then run this again"
-            exit 1
-          fi
           image="ghcr.io/${REPO,,}"
-          # A published version never moves: nodes that cached it (pullPolicy IfNotPresent) would keep
-          # running the old bytes under the same name. Only an explicit "not found" counts as free.
-          if found="$(docker buildx imagetools inspect "$image:$version" 2>&1)"; then
-            echo "::error::$image:$version already exists; use the next number"
-            exit 1
-          elif ! grep -qi 'not found' <<< "$found"; then
-            echo "::error::could not tell whether $image:$version exists: $found"
-            exit 1
-          fi
-          docker buildx imagetools create --tag "$image:$version" "$image:${GITHUB_SHA:0:7}"
-          docker buildx imagetools inspect "$image:$version"
+          docker buildx imagetools create --tag "$image:$VERSION" "$image:${SHA:0:7}"
+
+      - name: Publish the chart
+        if: steps.version.outputs.version != ''
+        env:
+          OWNER: ${{ github.repository_owner }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          out="$(mktemp -d)"
+          chmod 777 "$out"
+          helm() {
+            docker run --rm -v "$PWD/charts:/charts:ro" -v "$out:/out" \
+              -v "$HOME/.docker/config.json:/registry.json:ro" alpine/helm:4.2.3 "$@"
+          }
+          helm package /charts/openwa --version "$VERSION" --app-version "$VERSION" -d /out
+          helm push "/out/openwa-$VERSION.tgz" "oci://ghcr.io/${OWNER,,}/charts" --registry-config /registry.json

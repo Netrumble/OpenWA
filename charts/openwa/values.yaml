@@ -13,9 +13,9 @@ replicaCount: 1
 image:
   # This fork's own build (.github/workflows/fork-image.yml).
   repository: ghcr.io/netrumble/openwa
-  # Pinned: the fork publishes no plain appVersion tag, so raise this with every fork image.
-  # Defaults to the chart's appVersion when empty, which only upstream's repository publishes.
-  tag: "0.32.1-netrumble.1"
+  # Defaults to the chart's appVersion when empty. The published chart carries the matching image
+  # version there; a chart installed from a checkout needs a tag, such as 0.32.1-netrumble.1.
+  tag: ""
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
