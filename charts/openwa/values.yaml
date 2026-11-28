@@ -55,6 +55,22 @@ secretChecksumAnnotation: true
 # chart-managed one. When set, secretEnv is ignored and no Secret is created.
 existingSecret: ""
 
+# DNS domain of the cluster. Change it only if the cluster does not use cluster.local.
+clusterDomain: cluster.local
+
+# Outbound SSRF allowlist. Both settings end up in SSRF_ALLOWED_HOSTS in the ConfigMap, merged with
+# env.SSRF_ALLOWED_HOSTS if you set that too (a value under secretEnv still wins, as for any key).
+ssrf:
+  # Adds ".svc.<clusterDomain>" to SSRF_ALLOWED_HOSTS, so webhooks (and media fetches) can reach
+  # any Service of the cluster, in any namespace, including namespaces created later. Loopback,
+  # link-local (cloud metadata) and reserved addresses stay refused. Any key allowed to register a
+  # webhook can then POST to every Service, OpenWA's own included (a webhook that calls the send
+  # endpoint can loop), and any key allowed to send media by URL can make OpenWA GET any Service and
+  # receive the body as a message. Narrow it with networkPolicy.egress.namespaceSelector. Off by default.
+  allowClusterServices: false
+  # More entries for SSRF_ALLOWED_HOSTS: exact host names, or suffixes with a leading dot.
+  allowedHosts: []
+
 service:
   type: ClusterIP
   port: 80
@@ -201,6 +217,37 @@ serviceMonitor:
   bearerTokenSecret:
     name: ""
     key: token
+
+# Opt-in NetworkPolicy for the OpenWA pod, covering both directions of cross-namespace traffic. Only
+# enforced by a CNI that implements NetworkPolicy (Calico, Cilium, ...). A database, Redis or S3
+# endpoint outside the selected namespaces and outside the internet rule needs an egress.extra rule.
+networkPolicy:
+  enabled: false
+  ingress:
+    # Namespaces allowed to call the API (port http). Empty selects every namespace. Only Pods match:
+    # a LoadBalancer/NodePort Service or a hostNetwork ingress controller may need an ingress.extra
+    # rule (see the chart README), or it is cut off when the policy is on.
+    namespaceSelector: {}
+    # More ingress rules, copied as written (e.g. the namespace of the ingress controller).
+    extra: []
+  egress:
+    # Namespaces whose Pods webhooks may be delivered to. Empty selects every namespace.
+    namespaceSelector: {}
+    # Internet (WhatsApp, public webhooks): 0.0.0.0/0 and ::/0 minus private ranges and metadata.
+    allowInternet: true
+    # More egress rules, copied as written (e.g. a database outside the cluster).
+    extra: []
+  dns:
+    # DNS peers allowed on UDP/TCP 53. The default fits stock kube-dns / CoreDNS.
+    # NodeLocal DNSCache:  - ipBlock: { cidr: 169.254.20.10/32 }
+    # OpenShift:           - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: openshift-dns } }
+    to:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
 
 nodeSelector: {}
 tolerations: []

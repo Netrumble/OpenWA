@@ -59,6 +59,33 @@
     "serviceMonitor": {
       "type": "object",
       "additionalProperties": true
+    },
+    "clusterDomain": {
+      "type": ["string", "null"]
+    },
+    "networkPolicy": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "enabled": {
+          "type": ["boolean", "null"]
+        }
+      }
+    },
+    "ssrf": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "allowClusterServices": {
+          "type": ["boolean", "null"]
+        },
+        "allowedHosts": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

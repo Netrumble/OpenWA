@@ -78,12 +78,36 @@ export function isSsrfProtectionEnabled(): boolean {
  * Escape-hatch for self-hosted topologies that intentionally fetch from / deliver to
  * internal hosts (e.g. a localhost media store or a sidecar webhook receiver).
  * `SSRF_ALLOWED_HOSTS` is a comma-separated list of hostnames and/or IP literals that
- * bypass the block. Matched case-insensitively against the URL hostname.
+ * bypass the block. Matched case-insensitively against the URL hostname. An entry with a leading dot
+ * (`.svc.cluster.local`) is a suffix: it admits every host under it, but those hosts are still checked against the
+ * never-reachable ranges (see resolveSafeFetchTarget), unlike an exact entry, which skips the address check.
  */
-function getAllowedHosts(): Set<string> {
+function getAllowedHosts(): { exact: Set<string>; suffixes: string[] } {
   const entries = allowedHostEntries();
   warnUnusableAllowedHosts(entries);
-  return new Set(entries.filter(Boolean));
+  const exact = new Set<string>();
+  const suffixes: string[] = [];
+  for (const entry of entries) {
+    if (!entry) continue;
+    if (!entry.startsWith('.')) exact.add(entry);
+    // An unusable suffix entry is named by the warning above and left out here, so `.local` or `.` can never widen
+    // the guard to a whole top-level domain or to every name. One trailing dot (`.svc.cluster.local.`, the absolute
+    // form) is dropped, as it is from the host in matchesAllowedSuffix, or the entry would never match anything.
+    else if (unusableAllowedHostReason(entry) === undefined) suffixes.push(entry.replace(/\.$/, ''));
+  }
+  return { exact, suffixes };
+}
+
+/**
+ * Whether `host` sits under one of the suffix entries. The suffix keeps its leading dot, so a match needs a label
+ * boundary (`evilsvc.cluster.local` is not under `.svc.cluster.local`), and the host has to be longer than the
+ * suffix, so the bare name without a label in front is not admitted either. One trailing dot (the absolute form of a
+ * DNS name, which the URL parser keeps) is dropped first, so `n8n.ns.svc.cluster.local.` matches like its relative
+ * spelling.
+ */
+function matchesAllowedSuffix(host: string, suffixes: readonly string[]): boolean {
+  const name = host.toLowerCase().replace(/\.$/, '');
+  return suffixes.some(suffix => name.length > suffix.length && name.endsWith(suffix));
 }
 
 /** The SSRF_ALLOWED_HOSTS entries in written order, blanks kept so an entry's position is the one the operator sees. */
@@ -117,6 +141,12 @@ function parsedHostname(entry: string): string | null {
  * is compared as `127.0.0.1`, so the entry `127.1` (or `0:0:0:0:0:0:0:1` for `::1`) is never equal.
  */
 function unusableAllowedHostReason(entry: string): string | undefined {
+  if (entry.startsWith('.') && !entry.includes('*')) {
+    const name = entry.slice(1);
+    if (isIPv4(name) || isIPv6(name)) return 'an IP address as a suffix';
+    if (name.split('.').filter(Boolean).length < 2) return 'a suffix with fewer than two labels';
+    return unusableAllowedHostReason(name);
+  }
   if (entry.includes('@') || entry.includes('://')) return 'a scheme or credentials';
   if (entry.includes('*')) return 'a wildcard';
   if (/[/?#]/.test(entry)) return 'a path';
@@ -213,6 +243,45 @@ for (const [subnet, prefix] of BLOCKED_V6_RANGES) BLOCKED_V6.addSubnet(subnet, p
 const GLOBAL_UNICAST_V6 = new BlockList();
 GLOBAL_UNICAST_V6.addSubnet('2000::', 3, 'ipv6');
 
+// The never-reachable scope: what stays refused for a host admitted by an SSRF_ALLOWED_HOSTS suffix entry
+// (`.svc.cluster.local`). Such an entry exists to open the private ranges a cluster's Services and Pods live in
+// (RFC1918, CGNAT, ULA), so those are left out on purpose. What is kept is the space no legitimate in-cluster
+// receiver occupies and an attacker would aim at: loopback (OpenWA's own process), link-local (the cloud metadata
+// service at 169.254.169.254), the unspecified "this network" block, multicast and reserved space. A Service of type
+// ExternalName, or any record under the suffix, can name such an address, and the suffix must not carry it through.
+const NEVER_REACHABLE_V4_RANGES: ReadonlyArray<readonly [string, number]> = [
+  ['0.0.0.0', 8],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  // Cloud metadata services that live inside a range this scope otherwise opens: Alibaba Cloud's sits in CGNAT space.
+  ['100.100.100.200', 32],
+  // IETF protocol assignments: no cluster hands it out, and it holds Oracle Cloud Classic's metadata (192.0.0.192).
+  ['192.0.0.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+];
+const NEVER_REACHABLE_V6_RANGES: ReadonlyArray<readonly [string, number]> = [
+  ['::', 128],
+  ['::1', 128],
+  ['fe80::', 10],
+  ['fec0::', 10], // deprecated site-local (RFC 3879): no cluster hands it out
+  ['ff00::', 8],
+  // AWS IMDS over IPv6 sits in ULA space (fd00:ec2::254); the whole fd00:ec2::/32 is AWS's link-local services block.
+  ['fd00:ec2::', 32],
+];
+
+const NEVER_REACHABLE_V4 = new BlockList();
+for (const [subnet, prefix] of NEVER_REACHABLE_V4_RANGES) NEVER_REACHABLE_V4.addSubnet(subnet, prefix, 'ipv4');
+
+const NEVER_REACHABLE_V6 = new BlockList();
+for (const [subnet, prefix] of NEVER_REACHABLE_V6_RANGES) NEVER_REACHABLE_V6.addSubnet(subnet, prefix, 'ipv6');
+
+/**
+ * Which blocklist an address is classified against. `internal` is the full guard every destination gets by default;
+ * `never-reachable` is the narrower set a host admitted by an SSRF_ALLOWED_HOSTS suffix entry is still held to.
+ */
+export type AddressBlockScope = 'internal' | 'never-reachable';
+
 /** Two 16-bit hextets → dotted IPv4 string (for IPv4-in-IPv6 embeddings like ::ffff:, 6to4, NAT64). */
 function hextetsToV4(hi: number, lo: number): string {
   return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
@@ -251,12 +320,15 @@ function expandIPv6(lower: string): number[] | null {
  * CGNAT, multicast, documentation and benchmarking blocks, IPv6 loopback/ULA/link-local,
  * IPv4-mapped variants).
  * Anything that isn't a recognizable public IP is treated as blocked (fail-closed).
+ *
+ * With `scope` `never-reachable` only the narrower set above blocks (see NEVER_REACHABLE_V4_RANGES); the
+ * IPv4-embedding ladder applies the same way, so `::ffff:169.254.169.254` stays refused in either scope.
  */
-export function isBlockedAddress(ip: string): boolean {
+export function isBlockedAddress(ip: string, scope: AddressBlockScope = 'internal'): boolean {
   // The address family is passed explicitly to check(): without it, an IPv6 literal silently
   // answers false (BlockList defaults to interpreting the input as IPv4), which would fail open.
   if (isIPv4(ip)) {
-    return BLOCKED_V4.check(ip, 'ipv4');
+    return (scope === 'internal' ? BLOCKED_V4 : NEVER_REACHABLE_V4).check(ip, 'ipv4');
   }
 
   if (isIPv6(ip)) {
@@ -267,13 +339,13 @@ export function isBlockedAddress(ip: string): boolean {
     if (lower.startsWith('::ffff:')) {
       const tail = lower.slice('::ffff:'.length);
       if (/^\d{1,3}(\.\d{1,3}){3}$/.test(tail)) {
-        return isBlockedAddress(tail);
+        return isBlockedAddress(tail, scope);
       }
       const hextets = tail.split(':');
       if (hextets.length === 2 && hextets.every(h => /^[0-9a-f]{1,4}$/.test(h))) {
         const hi = parseInt(hextets[0], 16);
         const lo = parseInt(hextets[1], 16);
-        return isBlockedAddress(hextetsToV4(hi, lo));
+        return isBlockedAddress(hextetsToV4(hi, lo), scope);
       }
     }
 
@@ -285,14 +357,14 @@ export function isBlockedAddress(ip: string): boolean {
     const hextets = expandIPv6(lower);
     if (hextets) {
       if (hextets[0] === 0x2002) {
-        return isBlockedAddress(hextetsToV4(hextets[1], hextets[2])); // 6to4
+        return isBlockedAddress(hextetsToV4(hextets[1], hextets[2]), scope); // 6to4
       }
       // Teredo (2001:0000::/32, RFC 4380): hextets 2..3 hold the Teredo server IPv4 and hextets
       // 6..7 hold the XOR-inverted client IPv4. Both must be globally routable (RFC 4380 s4/s5.1.1).
       if (hextets[0] === 0x2001 && hextets[1] === 0) {
         return (
-          isBlockedAddress(hextetsToV4(hextets[2], hextets[3])) ||
-          isBlockedAddress(hextetsToV4(hextets[6] ^ 0xffff, hextets[7] ^ 0xffff))
+          isBlockedAddress(hextetsToV4(hextets[2], hextets[3]), scope) ||
+          isBlockedAddress(hextetsToV4(hextets[6] ^ 0xffff, hextets[7] ^ 0xffff), scope)
         );
       }
       // NAT64 /96: the well-known 64:ff9b::/96 and the local-use 64:ff9b:1::/96 (RFC 8215). Any other
@@ -306,10 +378,10 @@ export function isBlockedAddress(ip: string): boolean {
         hextets[4] === 0 &&
         hextets[5] === 0
       ) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7])); // NAT64
+        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]), scope); // NAT64
       }
       if (hextets.slice(0, 6).every(h => h === 0) && (hextets[6] | hextets[7]) !== 0) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7])); // IPv4-compatible ::/96
+        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]), scope); // IPv4-compatible ::/96
       }
       // RFC6052 IPv4-translatable (::ffff:0:a.b.c.d → 0:0:0:0:ffff:0:X:X): embeds an IPv4 in the
       // low 32 bits just like the mapped/NAT64 forms, so a NAT64/SIIT translator could otherwise
@@ -322,7 +394,7 @@ export function isBlockedAddress(ip: string): boolean {
         hextets[4] === 0xffff &&
         hextets[5] === 0
       ) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]));
+        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]), scope);
       }
       // Fully-expanded IPv4-mapped (::ffff:0:0/96 → 0:0:0:0:0:ffff:X:X): the compressed "::ffff:"
       // form is caught by the prefix check above, but the fully-expanded literal bypasses it.
@@ -336,7 +408,7 @@ export function isBlockedAddress(ip: string): boolean {
         hextets[4] === 0 &&
         hextets[5] === 0xffff
       ) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]));
+        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]), scope);
       }
     }
 
@@ -346,6 +418,7 @@ export function isBlockedAddress(ip: string): boolean {
     // (2000::/3) is allowed: IPv6 multicast (ff00::/8) and the reserved blocks above 3fff:: block
     // too, the same fail-closed posture as IPv4's multicast/reserved ranges. Embedded forms already
     // returned above (public embeddings, NAT64 included, stay allowed — only the ladder decides those).
+    if (scope === 'never-reachable') return NEVER_REACHABLE_V6.check(lower, 'ipv6');
     return BLOCKED_V6.check(lower, 'ipv6') || !GLOBAL_UNICAST_V6.check(lower, 'ipv6');
   }
 
@@ -450,7 +523,8 @@ export async function resolveSafeFetchTarget(
 
   const host = url.hostname.replace(/^\[|\]$/g, ''); // strip IPv6 brackets
 
-  if (getAllowedHosts().has(host.toLowerCase())) {
+  const allowed = getAllowedHosts();
+  if (allowed.exact.has(host.toLowerCase())) {
     // Allowlisted = exempt from the BLOCK check, not from pinning: the operator opted into THIS
     // host, so freeze the connection to the addresses it resolves to right now. Returning null
     // here left a rebinding window where a name could flip to a different address after validation.
@@ -464,12 +538,19 @@ export async function resolveSafeFetchTarget(
     return null; // literal IP — fetch connects directly, nothing to rebind
   }
 
+  // A host under a suffix entry (`.svc.cluster.local`) is held to the never-reachable scope instead of the full
+  // blocklist: the entry exists to open the private ranges a cluster's Services live in, but no name under it may
+  // carry a connection to loopback, link-local (cloud metadata) or reserved space, as a Service of type ExternalName
+  // could. It is resolved and pinned like any other host. Behind a session HTTP(S) proxy the proxy resolves the name
+  // itself, so there neither the pin nor this check holds, the same as for an exact entry.
+  const scope: AddressBlockScope = matchesAllowedSuffix(host, allowed.suffixes) ? 'never-reachable' : 'internal';
+
   const resolved = await lookupWithDeadline(host, signal);
   if (resolved.length === 0) {
     throw new SsrfBlockedError(`Could not resolve host: ${host}`);
   }
   for (const { address } of resolved) {
-    if (isBlockedAddress(address)) {
+    if (isBlockedAddress(address, scope)) {
       throw new SsrfBlockedError(`Host ${host} resolves to a blocked internal address: ${address}`);
     }
   }

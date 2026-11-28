@@ -403,6 +403,104 @@ for (const [label, args] of [
   check(`rejects-${label.replaceAll(/[= ]/g, '-').toLowerCase()}`, failedCleanly, detail);
 }
 
+// SSRF_ALLOWED_HOSTS is assembled from three places (env, ssrf.allowedHosts and the cluster-Services switch), so the
+// ConfigMap must carry it once, de-duplicated, and not at all by default: a chart that writes an empty or doubled key
+// either changes nothing or lets the later copy silently win.
+{
+  const ssrfKeys = out => {
+    const cm = byKind(out, 'ConfigMap')[0] ?? '';
+    return [...cm.matchAll(/^ {2}SSRF_ALLOWED_HOSTS:\s*"?([^"\n]*)"?$/gm)].map(m => m[1]);
+  };
+  const byDefault = ssrfKeys(render());
+  check(
+    'ssrf-default-untouched',
+    byDefault.length === 0,
+    byDefault.length ? `the default render writes SSRF_ALLOWED_HOSTS=${JSON.stringify(byDefault)}` : 'no SSRF_ALLOWED_HOSTS by default',
+  );
+
+  const on = ssrfKeys(render('--set', 'ssrf.allowClusterServices=true'));
+  const domain = ssrfKeys(render('--set', 'ssrf.allowClusterServices=true', '--set', 'clusterDomain=k8s.internal'));
+  check(
+    'ssrf-cluster-services',
+    on.length === 1 && on[0] === '.svc.cluster.local' && domain.length === 1 && domain[0] === '.svc.k8s.internal',
+    `allowClusterServices renders ${JSON.stringify(on)}, with clusterDomain=k8s.internal ${JSON.stringify(domain)}`,
+  );
+
+  const union = ssrfKeys(
+    renderValues(
+      [
+        'env:',
+        '  SSRF_ALLOWED_HOSTS: "minio, .svc.cluster.local"',
+        'ssrf:',
+        '  allowClusterServices: true',
+        '  allowedHosts: [minio, gotenberg]',
+      ].join('\n'),
+    ),
+  );
+  check(
+    'ssrf-union',
+    union.length === 1 && union[0] === 'minio,.svc.cluster.local,gotenberg',
+    `env + ssrf.allowedHosts + allowClusterServices render ${JSON.stringify(union)}`,
+  );
+}
+
+// The NetworkPolicy is opt-in. Once on, it must select the OpenWA pod (a selector that matches nothing enforces
+// nothing and reads as a pass), keep DNS open (without it every webhook and WhatsApp connection fails on the name
+// lookup) through the peers the operator names, and keep the cloud metadata range out of the internet rule.
+{
+  const netpol = out => byKind(out, 'NetworkPolicy')[0] ?? '';
+  const none = netpol(render());
+  check('netpol-off-by-default', none === '', none ? 'the default render has a NetworkPolicy' : 'no NetworkPolicy by default');
+
+  const on = netpol(render('--set', 'networkPolicy.enabled=true'));
+  const sts = byKind(render(), 'StatefulSet')[0] ?? '';
+  const stsSelector = mapAt(sts, ['selector', 'matchLabels']) ?? {};
+  const podSelector = mapAt(on, ['podSelector', 'matchLabels']) ?? {};
+  const selects =
+    Object.keys(stsSelector).length > 0 &&
+    Object.entries(stsSelector).every(([k, v]) => podSelector[k] === v) &&
+    Object.keys(podSelector).length === Object.keys(stsSelector).length;
+  check(
+    'netpol-selects-pod',
+    selects && /- Ingress/.test(on) && /- Egress/.test(on),
+    `podSelector ${JSON.stringify(podSelector)} against the StatefulSet selector ${JSON.stringify(stsSelector)}`,
+  );
+
+  const dnsRule = doc => /port: 53\s+protocol: UDP[\s\S]*?port: 53\s+protocol: TCP/.test(doc);
+  const nodeLocal = netpol(
+    renderValues(['networkPolicy:', '  enabled: true', '  dns:', '    to:', '      - ipBlock:', '          cidr: 169.254.20.10/32'].join('\n')),
+  );
+  check(
+    'netpol-dns',
+    dnsRule(on) && /k8s-app: kube-dns/.test(on) && dnsRule(nodeLocal) && /cidr: 169\.254\.20\.10\/32/.test(nodeLocal) && !/k8s-app: kube-dns/.test(nodeLocal),
+    'DNS on UDP/TCP 53 to kube-dns by default, and to the peers networkPolicy.dns.to names instead',
+  );
+
+  const internet = /cidr: 0\.0\.0\.0\/0\s+except:\s*\n((?:\s+- .*\n)+)/.exec(on)?.[1] ?? '';
+  const offline = netpol(render('--set', 'networkPolicy.enabled=true', '--set', 'networkPolicy.egress.allowInternet=false'));
+  check(
+    'netpol-internet-excludes-metadata',
+    /169\.254\.0\.0\/16/.test(internet) && /10\.0\.0\.0\/8/.test(internet) && offline !== '' && !/0\.0\.0\.0\/0/.test(offline),
+    `internet except-list ${JSON.stringify(internet.trim())}; allowInternet=false drops 0.0.0.0/0`,
+  );
+}
+
+// `helm upgrade --reuse-values` renders new templates with the old release's values, where blocks added since do not
+// exist. Nulling them reproduces that: the chart must fall back to its defaults instead of failing the upgrade.
+{
+  let detail = 'a release without networkPolicy, ssrf and clusterDomain values still renders';
+  let ok = true;
+  try {
+    const out = renderValues('networkPolicy: null\nssrf: null\nclusterDomain: null\n');
+    ok = byKind(out, 'NetworkPolicy').length === 0 && !/SSRF_ALLOWED_HOSTS/.test(out);
+    if (!ok) detail = 'a release without those values renders a NetworkPolicy or SSRF_ALLOWED_HOSTS';
+  } catch (error) {
+    ok = false;
+    detail = String(error.stderr ?? error.message).trim().split('\n').slice(0, 2).join(' ');
+  }
+  check('renders-without-newer-values', ok, detail);
+}
+
 // Bounded /tmp emptyDir sizeLimit must be present on the StatefulSet volume.
 {
   const sts = byKind(render(), 'StatefulSet')[0] ?? '';

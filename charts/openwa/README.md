@@ -50,6 +50,64 @@ Upgrade with `helm upgrade openwa ./charts/openwa --reset-then-reuse-values` (He
 for a release installed from 0.24.0 keeps a 45 s `terminationGracePeriodSeconds` and a capability list
 without `KILL`, so every pod stop ends in `SIGKILL`.
 
+## Cross-namespace traffic
+
+**Into OpenWA.** Pods in other namespaces reach the API through the Service, at
+`http://<release>-openwa.<namespace>.svc.<clusterDomain>:<service.port>/api` (the NOTES printed after install show
+the exact address), with an API key as from anywhere else.
+
+**Out of OpenWA.** The SSRF guard refuses webhooks to private addresses, which is where cluster Services live. Set
+`ssrf.allowClusterServices=true` to add `.svc.<clusterDomain>` to `SSRF_ALLOWED_HOSTS`: a webhook can then be
+registered to any Service in any namespace, including namespaces created later, without touching the release.
+Loopback, link-local (cloud metadata) and reserved addresses stay refused even under that suffix. Extra entries go in
+`ssrf.allowedHosts` (exact names, or suffixes with a leading dot) and are merged with `env.SSRF_ALLOWED_HOSTS`.
+
+With the switch on, the suffix opens every Service of the cluster, OpenWA's own included, to every outbound fetch the
+gateway makes, not only to webhooks:
+
+- any key allowed to register a webhook can POST to any Service, and a webhook that calls the send endpoint can loop,
+  message after message;
+- any key allowed to send media by URL can make OpenWA GET any Service (Prometheus, Grafana, an internal admin API)
+  and receive the response body as a WhatsApp message, so the switch turns every such key into a reader of whatever
+  in-cluster HTTP endpoint answers without authentication.
+
+Narrow it with `networkPolicy.egress.namespaceSelector` to the namespaces that actually host receivers, and keep keys
+that can send media by URL to the people you would trust with that access.
+
+**NetworkPolicy.** `networkPolicy.enabled=true` renders a policy for the OpenWA pod: the API is open to
+`networkPolicy.ingress.namespaceSelector` (every namespace when empty), webhooks may reach Pods in
+`networkPolicy.egress.namespaceSelector`, the internet stays reachable without private ranges and metadata
+(`networkPolicy.egress.allowInternet`), and DNS goes to `networkPolicy.dns.to`. The default DNS peer is stock
+kube-dns / CoreDNS; replace it on clusters with a different resolver, or every lookup fails:
+
+```yaml
+networkPolicy:
+  enabled: true
+  dns:
+    to:
+      - ipBlock: { cidr: 169.254.20.10/32 } # NodeLocal DNSCache
+      # OpenShift: - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: openshift-dns } }
+```
+
+The ingress rule only admits Pods of the selected namespaces. Traffic that does not come from a Pod is generally refused
+once the policy is on: a `LoadBalancer` or `NodePort` Service (which may arrive from a node or client address) and an
+ingress controller on `hostNetwork` can be cut off, and with a narrowed selector so can a Prometheus scraping through
+`serviceMonitor`. Kubelet probes from the Pod's own node are not affected. Admit them in `networkPolicy.ingress.extra`, for example:
+
+```yaml
+networkPolicy:
+  enabled: true
+  ingress:
+    extra:
+      - from:
+          - ipBlock: { cidr: 0.0.0.0/0 } # anything that reaches the node, e.g. a LoadBalancer
+        ports:
+          - port: http
+            protocol: TCP
+```
+
+A database, Redis or S3 endpoint outside the selected namespaces needs a rule in `networkPolicy.egress.extra`.
+
 All other values (`persistence`, `resources`, `ingress`, `serviceMonitor`, …) are
 documented inline in [values.yaml](values.yaml). The chart does NOT bundle
 PostgreSQL/Redis/MinIO — point `env` at your own, or stay on the SQLite default.
