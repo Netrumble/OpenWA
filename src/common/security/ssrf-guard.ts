@@ -78,12 +78,35 @@ export function isSsrfProtectionEnabled(): boolean {
  * Escape-hatch for self-hosted topologies that intentionally fetch from / deliver to
  * internal hosts (e.g. a localhost media store or a sidecar webhook receiver).
  * `SSRF_ALLOWED_HOSTS` is a comma-separated list of hostnames and/or IP literals that
- * bypass the block. Matched case-insensitively against the URL hostname.
+ * bypass the block. Matched case-insensitively against the URL hostname. An entry with a leading dot
+ * (`.svc.cluster.local`) is a suffix: it admits every host under it, but those hosts are still checked against the
+ * never-reachable ranges (see resolveSafeFetchTarget), unlike an exact entry, which skips the address check.
  */
-function getAllowedHosts(): Set<string> {
+function getAllowedHosts(): { exact: Set<string>; suffixes: string[] } {
   const entries = allowedHostEntries();
   warnUnusableAllowedHosts(entries);
-  return new Set(entries.filter(Boolean));
+  const exact = new Set<string>();
+  const suffixes: string[] = [];
+  for (const entry of entries) {
+    if (!entry) continue;
+    if (!entry.startsWith('.')) exact.add(entry);
+    // An unusable suffix entry is named by the warning above and left out here, so `.local` or `.` can never widen
+    // the guard to a whole top-level domain or to every name.
+    else if (unusableAllowedHostReason(entry) === undefined) suffixes.push(entry);
+  }
+  return { exact, suffixes };
+}
+
+/**
+ * Whether `host` sits under one of the suffix entries. The suffix keeps its leading dot, so a match needs a label
+ * boundary (`evilsvc.cluster.local` is not under `.svc.cluster.local`), and the host has to be longer than the
+ * suffix, so the bare name without a label in front is not admitted either. One trailing dot (the absolute form of a
+ * DNS name, which the URL parser keeps) is dropped first, so `n8n.ns.svc.cluster.local.` matches like its relative
+ * spelling.
+ */
+function matchesAllowedSuffix(host: string, suffixes: readonly string[]): boolean {
+  const name = host.toLowerCase().replace(/\.$/, '');
+  return suffixes.some(suffix => name.length > suffix.length && name.endsWith(suffix));
 }
 
 /** The SSRF_ALLOWED_HOSTS entries in written order, blanks kept so an entry's position is the one the operator sees. */
@@ -117,6 +140,12 @@ function parsedHostname(entry: string): string | null {
  * is compared as `127.0.0.1`, so the entry `127.1` (or `0:0:0:0:0:0:0:1` for `::1`) is never equal.
  */
 function unusableAllowedHostReason(entry: string): string | undefined {
+  if (entry.startsWith('.') && !entry.includes('*')) {
+    const name = entry.slice(1);
+    if (isIPv4(name) || isIPv6(name)) return 'an IP address as a suffix';
+    if (name.split('.').filter(Boolean).length < 2) return 'a suffix with fewer than two labels';
+    return unusableAllowedHostReason(name);
+  }
   if (entry.includes('@') || entry.includes('://')) return 'a scheme or credentials';
   if (entry.includes('*')) return 'a wildcard';
   if (/[/?#]/.test(entry)) return 'a path';
@@ -486,7 +515,8 @@ export async function resolveSafeFetchTarget(
 
   const host = url.hostname.replace(/^\[|\]$/g, ''); // strip IPv6 brackets
 
-  if (getAllowedHosts().has(host.toLowerCase())) {
+  const allowed = getAllowedHosts();
+  if (allowed.exact.has(host.toLowerCase())) {
     // Allowlisted = exempt from the BLOCK check, not from pinning: the operator opted into THIS
     // host, so freeze the connection to the addresses it resolves to right now. Returning null
     // here left a rebinding window where a name could flip to a different address after validation.
@@ -500,12 +530,19 @@ export async function resolveSafeFetchTarget(
     return null; // literal IP — fetch connects directly, nothing to rebind
   }
 
+  // A host under a suffix entry (`.svc.cluster.local`) is held to the never-reachable scope instead of the full
+  // blocklist: the entry exists to open the private ranges a cluster's Services live in, but no name under it may
+  // carry a connection to loopback, link-local (cloud metadata) or reserved space, as a Service of type ExternalName
+  // could. It is resolved and pinned like any other host. Behind a session HTTP(S) proxy the proxy resolves the name
+  // itself, so there neither the pin nor this check holds, the same as for an exact entry.
+  const scope: AddressBlockScope = matchesAllowedSuffix(host, allowed.suffixes) ? 'never-reachable' : 'internal';
+
   const resolved = await lookupWithDeadline(host, signal);
   if (resolved.length === 0) {
     throw new SsrfBlockedError(`Could not resolve host: ${host}`);
   }
   for (const { address } of resolved) {
-    if (isBlockedAddress(address)) {
+    if (isBlockedAddress(address, scope)) {
       throw new SsrfBlockedError(`Host ${host} resolves to a blocked internal address: ${address}`);
     }
   }

@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SSRF_ALLOWED_HOSTS` accepts suffix entries such as `.svc.cluster.local`, so webhooks and media fetches can reach any Kubernetes Service in any namespace; a host under a suffix is still refused when it resolves to loopback, link-local (cloud metadata), `0.0.0.0/8`, multicast or reserved space.
 - SDKs: `npm run check:sdk-coverage` compares the query keys each SDK call sends with the parameters the contract declares, so a renamed or dropped query parameter fails CI instead of leaving a client on the old key.
 - Audit: `browser_session_created` and `browser_session_ended` rows record which key opened or ended a dashboard browser session, with the client IP and user agent.
 - Recovery: what the database refused is kept in a journal (`RECOVERY_JOURNAL_PATH`, default `./data/recovery-journal.jsonl`), so a restart or a crash while it is away no longer loses it.
