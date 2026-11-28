@@ -444,6 +444,47 @@ for (const [label, args] of [
   );
 }
 
+// The NetworkPolicy is opt-in. Once on, it must select the OpenWA pod (a selector that matches nothing enforces
+// nothing and reads as a pass), keep DNS open (without it every webhook and WhatsApp connection fails on the name
+// lookup) through the peers the operator names, and keep the cloud metadata range out of the internet rule.
+{
+  const netpol = out => byKind(out, 'NetworkPolicy')[0] ?? '';
+  const none = netpol(render());
+  check('netpol-off-by-default', none === '', none ? 'the default render has a NetworkPolicy' : 'no NetworkPolicy by default');
+
+  const on = netpol(render('--set', 'networkPolicy.enabled=true'));
+  const sts = byKind(render(), 'StatefulSet')[0] ?? '';
+  const stsSelector = mapAt(sts, ['selector', 'matchLabels']) ?? {};
+  const podSelector = mapAt(on, ['podSelector', 'matchLabels']) ?? {};
+  const selects =
+    Object.keys(stsSelector).length > 0 &&
+    Object.entries(stsSelector).every(([k, v]) => podSelector[k] === v) &&
+    Object.keys(podSelector).length === Object.keys(stsSelector).length;
+  check(
+    'netpol-selects-pod',
+    selects && /- Ingress/.test(on) && /- Egress/.test(on),
+    `podSelector ${JSON.stringify(podSelector)} against the StatefulSet selector ${JSON.stringify(stsSelector)}`,
+  );
+
+  const dnsRule = doc => /protocol: UDP\s+port: 53[\s\S]*?protocol: TCP\s+port: 53/.test(doc);
+  const nodeLocal = netpol(
+    renderValues(['networkPolicy:', '  enabled: true', '  dns:', '    to:', '      - ipBlock:', '          cidr: 169.254.20.10/32'].join('\n')),
+  );
+  check(
+    'netpol-dns',
+    dnsRule(on) && /k8s-app: kube-dns/.test(on) && dnsRule(nodeLocal) && /cidr: 169\.254\.20\.10\/32/.test(nodeLocal) && !/k8s-app: kube-dns/.test(nodeLocal),
+    'DNS on UDP/TCP 53 to kube-dns by default, and to the peers networkPolicy.dns.to names instead',
+  );
+
+  const internet = /cidr: 0\.0\.0\.0\/0\s+except:\s*\n((?:\s+- .*\n)+)/.exec(on)?.[1] ?? '';
+  const offline = netpol(render('--set', 'networkPolicy.enabled=true', '--set', 'networkPolicy.egress.allowInternet=false'));
+  check(
+    'netpol-internet-excludes-metadata',
+    /169\.254\.0\.0\/16/.test(internet) && /10\.0\.0\.0\/8/.test(internet) && offline !== '' && !/0\.0\.0\.0\/0/.test(offline),
+    `internet except-list ${JSON.stringify(internet.trim())}; allowInternet=false drops 0.0.0.0/0`,
+  );
+}
+
 // Bounded /tmp emptyDir sizeLimit must be present on the StatefulSet volume.
 {
   const sts = byKind(render(), 'StatefulSet')[0] ?? '';

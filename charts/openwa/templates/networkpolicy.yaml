@@ -1,0 +1,65 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- $in := $np.ingress | default dict }}
+{{- $out := $np.egress | default dict }}
+{{- $dns := $np.dns | default dict }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "openwa.fullname" . }}
+  labels:
+    {{- include "openwa.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "openwa.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # The API from the selected namespaces (an empty selector selects every namespace).
+    - from:
+        - namespaceSelector:
+            {{- toYaml ($in.namespaceSelector | default dict) | nindent 12 }}
+      ports:
+        - port: http
+          protocol: TCP
+    {{- with $in.extra }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  egress:
+    # Name lookups. Every webhook and the WhatsApp connection start with one, so the peers must be the
+    # cluster's real resolver: NodeLocal DNSCache and OpenShift need networkPolicy.dns.to set.
+    - to:
+        {{- toYaml ($dns.to | default list) | nindent 8 }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Webhook deliveries to Pods behind Services of the selected namespaces. Policies apply after the
+    # Service address is translated to a Pod, so selecting the Pods' namespaces is enough.
+    - to:
+        - namespaceSelector:
+            {{- toYaml ($out.namespaceSelector | default dict) | nindent 12 }}
+    {{- if $out.allowInternet }}
+    # WhatsApp and public webhook receivers. Private ranges and link-local (cloud metadata) are left out.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - fc00::/7
+              - fe80::/10
+    {{- end }}
+    {{- with $out.extra }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

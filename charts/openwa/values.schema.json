@@ -63,6 +63,15 @@
     "clusterDomain": {
       "type": ["string", "null"]
     },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": {
+          "type": ["boolean", "null"]
+        }
+      }
+    },
     "ssrf": {
       "type": ["object", "null"],
       "additionalProperties": true,

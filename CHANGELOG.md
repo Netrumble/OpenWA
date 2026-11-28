@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Helm chart: `ssrf.allowClusterServices` lets webhooks reach any Service of the cluster in any namespace, `ssrf.allowedHosts` and `clusterDomain` feed `SSRF_ALLOWED_HOSTS`, and an opt-in `networkPolicy` covers traffic into and out of the OpenWA pod; the NOTES show the in-cluster API address.
 - `SSRF_ALLOWED_HOSTS` accepts suffix entries such as `.svc.cluster.local`, so webhooks and media fetches can reach any Kubernetes Service in any namespace; a host under a suffix is still refused when it resolves to loopback, link-local (cloud metadata), `0.0.0.0/8`, multicast or reserved space.
 - SDKs: `npm run check:sdk-coverage` compares the query keys each SDK call sends with the parameters the contract declares, so a renamed or dropped query parameter fails CI instead of leaving a client on the old key.
 - Audit: `browser_session_created` and `browser_session_ended` rows record which key opened or ended a dashboard browser session, with the client IP and user agent.

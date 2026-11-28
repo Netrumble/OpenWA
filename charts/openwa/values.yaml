@@ -217,6 +217,35 @@ serviceMonitor:
     name: ""
     key: token
 
+# Opt-in NetworkPolicy for the OpenWA pod, covering both directions of cross-namespace traffic. Only
+# enforced by a CNI that implements NetworkPolicy (Calico, Cilium, ...). A database, Redis or S3
+# endpoint outside the selected namespaces and outside the internet rule needs an egress.extra rule.
+networkPolicy:
+  enabled: false
+  ingress:
+    # Namespaces allowed to call the API (port http). Empty selects every namespace.
+    namespaceSelector: {}
+    # More ingress rules, copied as written (e.g. the namespace of the ingress controller).
+    extra: []
+  egress:
+    # Namespaces whose Pods webhooks may be delivered to. Empty selects every namespace.
+    namespaceSelector: {}
+    # Internet (WhatsApp, public webhooks): 0.0.0.0/0 and ::/0 minus private ranges and metadata.
+    allowInternet: true
+    # More egress rules, copied as written (e.g. a database outside the cluster).
+    extra: []
+  dns:
+    # DNS peers allowed on UDP/TCP 53. The default fits stock kube-dns / CoreDNS.
+    # NodeLocal DNSCache:  - ipBlock: { cidr: 169.254.20.10/32 }
+    # OpenShift:           - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: openshift-dns } }
+    to:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
+
 nodeSelector: {}
 tolerations: []
 affinity: {}

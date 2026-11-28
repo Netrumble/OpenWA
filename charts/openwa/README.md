@@ -50,6 +50,40 @@ Upgrade with `helm upgrade openwa ./charts/openwa --reset-then-reuse-values` (He
 for a release installed from 0.24.0 keeps a 45 s `terminationGracePeriodSeconds` and a capability list
 without `KILL`, so every pod stop ends in `SIGKILL`.
 
+## Cross-namespace traffic
+
+**Into OpenWA.** Pods in other namespaces reach the API through the Service, at
+`http://<release>-openwa.<namespace>.svc.<clusterDomain>:<service.port>/api` (the NOTES printed after install show
+the exact address), with an API key as from anywhere else.
+
+**Out of OpenWA.** The SSRF guard refuses webhooks to private addresses, which is where cluster Services live. Set
+`ssrf.allowClusterServices=true` to add `.svc.<clusterDomain>` to `SSRF_ALLOWED_HOSTS`: a webhook can then be
+registered to any Service in any namespace, including namespaces created later, without touching the release.
+Loopback, link-local (cloud metadata) and reserved addresses stay refused even under that suffix. Extra entries go in
+`ssrf.allowedHosts` (exact names, or suffixes with a leading dot) and are merged with `env.SSRF_ALLOWED_HOSTS`.
+
+With the switch on, any key allowed to register a webhook can POST to every Service of the cluster, OpenWA's own
+included: a webhook that calls the send endpoint can loop, message after message.
+
+**NetworkPolicy.** `networkPolicy.enabled=true` renders a policy for the OpenWA pod: the API is open to
+`networkPolicy.ingress.namespaceSelector` (every namespace when empty), webhooks may reach Pods in
+`networkPolicy.egress.namespaceSelector`, the internet stays reachable without private ranges and metadata
+(`networkPolicy.egress.allowInternet`), and DNS goes to `networkPolicy.dns.to`. The default DNS peer is stock
+kube-dns / CoreDNS; replace it on clusters with a different resolver, or every lookup fails:
+
+```yaml
+networkPolicy:
+  enabled: true
+  dns:
+    to:
+      - ipBlock: { cidr: 169.254.20.10/32 } # NodeLocal DNSCache
+      # OpenShift: - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: openshift-dns } }
+```
+
+A database, Redis or S3 endpoint outside the selected namespaces needs a rule in `networkPolicy.egress.extra`, and the
+ingress controller's namespace needs to be selected (or added in `networkPolicy.ingress.extra`) when the Ingress is
+used.
+
 All other values (`persistence`, `resources`, `ingress`, `serviceMonitor`, …) are
 documented inline in [values.yaml](values.yaml). The chart does NOT bundle
 PostgreSQL/Redis/MinIO — point `env` at your own, or stay on the SQLite default.
