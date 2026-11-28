@@ -64,7 +64,7 @@
       "type": ["string", "null"]
     },
     "networkPolicy": {
-      "type": "object",
+      "type": ["object", "null"],
       "additionalProperties": true,
       "properties": {
         "enabled": {

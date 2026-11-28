@@ -225,8 +225,8 @@ networkPolicy:
   enabled: false
   ingress:
     # Namespaces allowed to call the API (port http). Empty selects every namespace. Only Pods match:
-    # a LoadBalancer/NodePort Service, a hostNetwork ingress controller and the kubelet need an
-    # ingress.extra rule (see the chart README), or they are cut off when the policy is on.
+    # a LoadBalancer/NodePort Service or a hostNetwork ingress controller may need an ingress.extra
+    # rule (see the chart README), or it is cut off when the policy is on.
     namespaceSelector: {}
     # More ingress rules, copied as written (e.g. the namespace of the ingress controller).
     extra: []

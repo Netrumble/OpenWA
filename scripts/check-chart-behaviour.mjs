@@ -485,6 +485,22 @@ for (const [label, args] of [
   );
 }
 
+// `helm upgrade --reuse-values` renders new templates with the old release's values, where blocks added since do not
+// exist. Nulling them reproduces that: the chart must fall back to its defaults instead of failing the upgrade.
+{
+  let detail = 'a release without networkPolicy, ssrf and clusterDomain values still renders';
+  let ok = true;
+  try {
+    const out = renderValues('networkPolicy: null\nssrf: null\nclusterDomain: null\n');
+    ok = byKind(out, 'NetworkPolicy').length === 0 && !/SSRF_ALLOWED_HOSTS/.test(out);
+    if (!ok) detail = 'a release without those values renders a NetworkPolicy or SSRF_ALLOWED_HOSTS';
+  } catch (error) {
+    ok = false;
+    detail = String(error.stderr ?? error.message).trim().split('\n').slice(0, 2).join(' ');
+  }
+  check('renders-without-newer-values', ok, detail);
+}
+
 // Bounded /tmp emptyDir sizeLimit must be present on the StatefulSet volume.
 {
   const sts = byKind(render(), 'StatefulSet')[0] ?? '';

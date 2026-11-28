@@ -89,10 +89,10 @@ networkPolicy:
       # OpenShift: - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: openshift-dns } }
 ```
 
-The ingress rule only admits Pods of the selected namespaces. Traffic that does not come from a Pod is refused once
-the policy is on: a `LoadBalancer` or `NodePort` Service (which arrives from a node address), an ingress controller on
-`hostNetwork`, and the kubelet are all cut off, and with a narrowed selector so is a Prometheus scraping through
-`serviceMonitor`. Admit them in `networkPolicy.ingress.extra`, for example:
+The ingress rule only admits Pods of the selected namespaces. Traffic that does not come from a Pod is generally refused
+once the policy is on: a `LoadBalancer` or `NodePort` Service (which may arrive from a node or client address) and an
+ingress controller on `hostNetwork` can be cut off, and with a narrowed selector so can a Prometheus scraping through
+`serviceMonitor`. Kubelet probes from the Pod's own node are not affected. Admit them in `networkPolicy.ingress.extra`, for example:
 
 ```yaml
 networkPolicy:

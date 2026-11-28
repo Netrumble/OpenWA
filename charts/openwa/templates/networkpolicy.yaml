@@ -1,5 +1,5 @@
-{{- if .Values.networkPolicy.enabled }}
-{{- $np := .Values.networkPolicy }}
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if $np.enabled }}
 {{- $in := $np.ingress | default dict }}
 {{- $out := $np.egress | default dict }}
 {{- $dns := $np.dns | default dict }}
