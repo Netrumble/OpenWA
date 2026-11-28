@@ -213,6 +213,38 @@ for (const [subnet, prefix] of BLOCKED_V6_RANGES) BLOCKED_V6.addSubnet(subnet, p
 const GLOBAL_UNICAST_V6 = new BlockList();
 GLOBAL_UNICAST_V6.addSubnet('2000::', 3, 'ipv6');
 
+// The never-reachable scope: what stays refused for a host admitted by an SSRF_ALLOWED_HOSTS suffix entry
+// (`.svc.cluster.local`). Such an entry exists to open the private ranges a cluster's Services and Pods live in
+// (RFC1918, CGNAT, ULA), so those are left out on purpose. What is kept is the space no legitimate in-cluster
+// receiver occupies and an attacker would aim at: loopback (OpenWA's own process), link-local (the cloud metadata
+// service at 169.254.169.254), the unspecified "this network" block, multicast and reserved space. A Service of type
+// ExternalName, or any record under the suffix, can name such an address, and the suffix must not carry it through.
+const NEVER_REACHABLE_V4_RANGES: ReadonlyArray<readonly [string, number]> = [
+  ['0.0.0.0', 8],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+];
+const NEVER_REACHABLE_V6_RANGES: ReadonlyArray<readonly [string, number]> = [
+  ['::', 128],
+  ['::1', 128],
+  ['fe80::', 10],
+  ['ff00::', 8],
+];
+
+const NEVER_REACHABLE_V4 = new BlockList();
+for (const [subnet, prefix] of NEVER_REACHABLE_V4_RANGES) NEVER_REACHABLE_V4.addSubnet(subnet, prefix, 'ipv4');
+
+const NEVER_REACHABLE_V6 = new BlockList();
+for (const [subnet, prefix] of NEVER_REACHABLE_V6_RANGES) NEVER_REACHABLE_V6.addSubnet(subnet, prefix, 'ipv6');
+
+/**
+ * Which blocklist an address is classified against. `internal` is the full guard every destination gets by default;
+ * `never-reachable` is the narrower set a host admitted by an SSRF_ALLOWED_HOSTS suffix entry is still held to.
+ */
+export type AddressBlockScope = 'internal' | 'never-reachable';
+
 /** Two 16-bit hextets → dotted IPv4 string (for IPv4-in-IPv6 embeddings like ::ffff:, 6to4, NAT64). */
 function hextetsToV4(hi: number, lo: number): string {
   return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
@@ -251,12 +283,15 @@ function expandIPv6(lower: string): number[] | null {
  * CGNAT, multicast, documentation and benchmarking blocks, IPv6 loopback/ULA/link-local,
  * IPv4-mapped variants).
  * Anything that isn't a recognizable public IP is treated as blocked (fail-closed).
+ *
+ * With `scope` `never-reachable` only the narrower set above blocks (see NEVER_REACHABLE_V4_RANGES); the
+ * IPv4-embedding ladder applies the same way, so `::ffff:169.254.169.254` stays refused in either scope.
  */
-export function isBlockedAddress(ip: string): boolean {
+export function isBlockedAddress(ip: string, scope: AddressBlockScope = 'internal'): boolean {
   // The address family is passed explicitly to check(): without it, an IPv6 literal silently
   // answers false (BlockList defaults to interpreting the input as IPv4), which would fail open.
   if (isIPv4(ip)) {
-    return BLOCKED_V4.check(ip, 'ipv4');
+    return (scope === 'internal' ? BLOCKED_V4 : NEVER_REACHABLE_V4).check(ip, 'ipv4');
   }
 
   if (isIPv6(ip)) {
@@ -267,13 +302,13 @@ export function isBlockedAddress(ip: string): boolean {
     if (lower.startsWith('::ffff:')) {
       const tail = lower.slice('::ffff:'.length);
       if (/^\d{1,3}(\.\d{1,3}){3}$/.test(tail)) {
-        return isBlockedAddress(tail);
+        return isBlockedAddress(tail, scope);
       }
       const hextets = tail.split(':');
       if (hextets.length === 2 && hextets.every(h => /^[0-9a-f]{1,4}$/.test(h))) {
         const hi = parseInt(hextets[0], 16);
         const lo = parseInt(hextets[1], 16);
-        return isBlockedAddress(hextetsToV4(hi, lo));
+        return isBlockedAddress(hextetsToV4(hi, lo), scope);
       }
     }
 
@@ -285,14 +320,14 @@ export function isBlockedAddress(ip: string): boolean {
     const hextets = expandIPv6(lower);
     if (hextets) {
       if (hextets[0] === 0x2002) {
-        return isBlockedAddress(hextetsToV4(hextets[1], hextets[2])); // 6to4
+        return isBlockedAddress(hextetsToV4(hextets[1], hextets[2]), scope); // 6to4
       }
       // Teredo (2001:0000::/32, RFC 4380): hextets 2..3 hold the Teredo server IPv4 and hextets
       // 6..7 hold the XOR-inverted client IPv4. Both must be globally routable (RFC 4380 s4/s5.1.1).
       if (hextets[0] === 0x2001 && hextets[1] === 0) {
         return (
-          isBlockedAddress(hextetsToV4(hextets[2], hextets[3])) ||
-          isBlockedAddress(hextetsToV4(hextets[6] ^ 0xffff, hextets[7] ^ 0xffff))
+          isBlockedAddress(hextetsToV4(hextets[2], hextets[3]), scope) ||
+          isBlockedAddress(hextetsToV4(hextets[6] ^ 0xffff, hextets[7] ^ 0xffff), scope)
         );
       }
       // NAT64 /96: the well-known 64:ff9b::/96 and the local-use 64:ff9b:1::/96 (RFC 8215). Any other
@@ -306,10 +341,10 @@ export function isBlockedAddress(ip: string): boolean {
         hextets[4] === 0 &&
         hextets[5] === 0
       ) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7])); // NAT64
+        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]), scope); // NAT64
       }
       if (hextets.slice(0, 6).every(h => h === 0) && (hextets[6] | hextets[7]) !== 0) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7])); // IPv4-compatible ::/96
+        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]), scope); // IPv4-compatible ::/96
       }
       // RFC6052 IPv4-translatable (::ffff:0:a.b.c.d → 0:0:0:0:ffff:0:X:X): embeds an IPv4 in the
       // low 32 bits just like the mapped/NAT64 forms, so a NAT64/SIIT translator could otherwise
@@ -322,7 +357,7 @@ export function isBlockedAddress(ip: string): boolean {
         hextets[4] === 0xffff &&
         hextets[5] === 0
       ) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]));
+        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]), scope);
       }
       // Fully-expanded IPv4-mapped (::ffff:0:0/96 → 0:0:0:0:0:ffff:X:X): the compressed "::ffff:"
       // form is caught by the prefix check above, but the fully-expanded literal bypasses it.
@@ -336,7 +371,7 @@ export function isBlockedAddress(ip: string): boolean {
         hextets[4] === 0 &&
         hextets[5] === 0xffff
       ) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]));
+        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]), scope);
       }
     }
 
@@ -346,6 +381,7 @@ export function isBlockedAddress(ip: string): boolean {
     // (2000::/3) is allowed: IPv6 multicast (ff00::/8) and the reserved blocks above 3fff:: block
     // too, the same fail-closed posture as IPv4's multicast/reserved ranges. Embedded forms already
     // returned above (public embeddings, NAT64 included, stay allowed — only the ladder decides those).
+    if (scope === 'never-reachable') return NEVER_REACHABLE_V6.check(lower, 'ipv6');
     return BLOCKED_V6.check(lower, 'ipv6') || !GLOBAL_UNICAST_V6.check(lower, 'ipv6');
   }
 
