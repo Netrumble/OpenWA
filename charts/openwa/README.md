@@ -21,6 +21,10 @@ it never prints, or a generated key when that was left empty. Setting it later, 
 keys, seeds nothing, though a value under 32 characters or a known placeholder still stops the boot. The
 post-install NOTES show how to read the key.
 
+The default image is this fork's own build, `ghcr.io/netrumble/openwa`, at the version pinned in `image.tag`. To
+publish a new one, wait for CI to pass on the `main` commit, push a tag such as `fork-v0.32.1-netrumble.2` on it, then
+raise `image.tag`.
+
 ## Configuration
 
 `env` (→ ConfigMap) and `secretEnv` (→ Secret) are free-form maps: any variable

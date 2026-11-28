@@ -1,0 +1,80 @@
+name: Fork image
+
+# Gives an image CI already built a fixed version tag for the Helm chart to pin (image.tag in
+# charts/openwa/values.yaml). Nothing is rebuilt: ci.yml publishes every main commit as
+# ghcr.io/<repo>:<short sha>, for amd64 and arm64, and this points a version tag at that same
+# digest. release.yml is not used for it: that is the full upstream release, Docker Hub included.
+#
+# Push a tag such as fork-v0.32.1-netrumble.1, or run it by hand on main with that version.
+on:
+  push:
+    tags: ['fork-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Image tag to publish, e.g. 0.32.1-netrumble.1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-image
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Tag the fork image
+    # The workflow file reaches any fork or a merge upstream; only this repository has the image.
+    if: github.repository == 'Netrumble/OpenWA'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promote the image CI built for this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version="${VERSION_INPUT:-${GITHUB_REF_NAME#fork-v}}"
+          # A fork suffix is required, so this can never take the name of an upstream release.
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-netrumble\.[0-9]+$ ]]; then
+            echo "::error::version must look like 0.32.1-netrumble.1"
+            exit 1
+          fi
+          # ci.yml pushes the commit image before its smoke tests run, so the image existing is not
+          # enough: the whole push run on main has to have passed.
+          passed="$(gh run list --repo "$REPO" --workflow ci.yml --commit "$GITHUB_SHA" --branch main \
+            --event push --status success --json databaseId --jq length)"
+          if [ "$passed" = 0 ]; then
+            echo "::error::no successful CI push run on main for $GITHUB_SHA; wait for it, then run this again"
+            exit 1
+          fi
+          image="ghcr.io/${REPO,,}"
+          # A published version never moves: nodes that cached it (pullPolicy IfNotPresent) would keep
+          # running the old bytes under the same name. Only an explicit "not found" counts as free.
+          if found="$(docker buildx imagetools inspect "$image:$version" 2>&1)"; then
+            echo "::error::$image:$version already exists; use the next number"
+            exit 1
+          elif ! grep -qi 'not found' <<< "$found"; then
+            echo "::error::could not tell whether $image:$version exists: $found"
+            exit 1
+          fi
+          docker buildx imagetools create --tag "$image:$version" "$image:${GITHUB_SHA:0:7}"
+          docker buildx imagetools inspect "$image:$version"
