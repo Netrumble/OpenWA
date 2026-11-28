@@ -64,8 +64,9 @@ ssrf:
   # Adds ".svc.<clusterDomain>" to SSRF_ALLOWED_HOSTS, so webhooks (and media fetches) can reach
   # any Service of the cluster, in any namespace, including namespaces created later. Loopback,
   # link-local (cloud metadata) and reserved addresses stay refused. Any key allowed to register a
-  # webhook can then POST to every Service, OpenWA's own included, so a webhook that calls the send
-  # endpoint can loop. Off by default.
+  # webhook can then POST to every Service, OpenWA's own included (a webhook that calls the send
+  # endpoint can loop), and any key allowed to send media by URL can make OpenWA GET any Service and
+  # receive the body as a message. Narrow it with networkPolicy.egress.namespaceSelector. Off by default.
   allowClusterServices: false
   # More entries for SSRF_ALLOWED_HOSTS: exact host names, or suffixes with a leading dot.
   allowedHosts: []
@@ -223,7 +224,9 @@ serviceMonitor:
 networkPolicy:
   enabled: false
   ingress:
-    # Namespaces allowed to call the API (port http). Empty selects every namespace.
+    # Namespaces allowed to call the API (port http). Empty selects every namespace. Only Pods match:
+    # a LoadBalancer/NodePort Service, a hostNetwork ingress controller and the kubelet need an
+    # ingress.extra rule (see the chart README), or they are cut off when the policy is on.
     namespaceSelector: {}
     # More ingress rules, copied as written (e.g. the namespace of the ingress controller).
     extra: []

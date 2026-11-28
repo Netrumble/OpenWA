@@ -91,8 +91,9 @@ function getAllowedHosts(): { exact: Set<string>; suffixes: string[] } {
     if (!entry) continue;
     if (!entry.startsWith('.')) exact.add(entry);
     // An unusable suffix entry is named by the warning above and left out here, so `.local` or `.` can never widen
-    // the guard to a whole top-level domain or to every name.
-    else if (unusableAllowedHostReason(entry) === undefined) suffixes.push(entry);
+    // the guard to a whole top-level domain or to every name. One trailing dot (`.svc.cluster.local.`, the absolute
+    // form) is dropped, as it is from the host in matchesAllowedSuffix, or the entry would never match anything.
+    else if (unusableAllowedHostReason(entry) === undefined) suffixes.push(entry.replace(/\.$/, ''));
   }
   return { exact, suffixes };
 }
@@ -254,6 +255,8 @@ const NEVER_REACHABLE_V4_RANGES: ReadonlyArray<readonly [string, number]> = [
   ['169.254.0.0', 16],
   // Cloud metadata services that live inside a range this scope otherwise opens: Alibaba Cloud's sits in CGNAT space.
   ['100.100.100.200', 32],
+  // IETF protocol assignments: no cluster hands it out, and it holds Oracle Cloud Classic's metadata (192.0.0.192).
+  ['192.0.0.0', 24],
   ['224.0.0.0', 4],
   ['240.0.0.0', 4],
 ];

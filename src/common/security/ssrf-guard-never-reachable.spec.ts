@@ -24,6 +24,7 @@ describe('isBlockedAddress never-reachable scope', () => {
     // in CGNAT space. Deprecated site-local stays refused too.
     'fd00:ec2::254',
     '100.100.100.200',
+    '192.0.0.192', // Oracle Cloud Classic metadata, in IETF protocol-assignment space no cluster hands out
     'fec0::1',
     'not-an-ip',
   ];

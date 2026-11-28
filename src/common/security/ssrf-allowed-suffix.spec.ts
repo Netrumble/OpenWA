@@ -57,6 +57,13 @@ describe('SSRF_ALLOWED_HOSTS suffix entries', () => {
     await expect(resolveSafeFetchTarget(url)).resolves.toEqual([v4('10.96.0.12')]);
   });
 
+  it('accepts a suffix entry written with a trailing dot, the absolute form of the name', async () => {
+    process.env.SSRF_ALLOWED_HOSTS = '.svc.cluster.local.';
+    answer(v4('10.96.0.12'));
+    await expect(resolveSafeFetchTarget('http://n8n.ns.svc.cluster.local./hook')).resolves.toEqual([v4('10.96.0.12')]);
+    await expect(resolveSafeFetchTarget('http://n8n.ns.svc.cluster.local/hook')).resolves.toEqual([v4('10.96.0.12')]);
+  });
+
   it.each([
     'http://svc.cluster.local/hook',
     'http://evilsvc.cluster.local/hook',

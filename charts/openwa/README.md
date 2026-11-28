@@ -62,8 +62,17 @@ registered to any Service in any namespace, including namespaces created later, 
 Loopback, link-local (cloud metadata) and reserved addresses stay refused even under that suffix. Extra entries go in
 `ssrf.allowedHosts` (exact names, or suffixes with a leading dot) and are merged with `env.SSRF_ALLOWED_HOSTS`.
 
-With the switch on, any key allowed to register a webhook can POST to every Service of the cluster, OpenWA's own
-included: a webhook that calls the send endpoint can loop, message after message.
+With the switch on, the suffix opens every Service of the cluster, OpenWA's own included, to every outbound fetch the
+gateway makes, not only to webhooks:
+
+- any key allowed to register a webhook can POST to any Service, and a webhook that calls the send endpoint can loop,
+  message after message;
+- any key allowed to send media by URL can make OpenWA GET any Service (Prometheus, Grafana, an internal admin API)
+  and receive the response body as a WhatsApp message, so the switch turns every such key into a reader of whatever
+  in-cluster HTTP endpoint answers without authentication.
+
+Narrow it with `networkPolicy.egress.namespaceSelector` to the namespaces that actually host receivers, and keep keys
+that can send media by URL to the people you would trust with that access.
 
 **NetworkPolicy.** `networkPolicy.enabled=true` renders a policy for the OpenWA pod: the API is open to
 `networkPolicy.ingress.namespaceSelector` (every namespace when empty), webhooks may reach Pods in
@@ -80,9 +89,24 @@ networkPolicy:
       # OpenShift: - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: openshift-dns } }
 ```
 
-A database, Redis or S3 endpoint outside the selected namespaces needs a rule in `networkPolicy.egress.extra`, and the
-ingress controller's namespace needs to be selected (or added in `networkPolicy.ingress.extra`) when the Ingress is
-used.
+The ingress rule only admits Pods of the selected namespaces. Traffic that does not come from a Pod is refused once
+the policy is on: a `LoadBalancer` or `NodePort` Service (which arrives from a node address), an ingress controller on
+`hostNetwork`, and the kubelet are all cut off, and with a narrowed selector so is a Prometheus scraping through
+`serviceMonitor`. Admit them in `networkPolicy.ingress.extra`, for example:
+
+```yaml
+networkPolicy:
+  enabled: true
+  ingress:
+    extra:
+      - from:
+          - ipBlock: { cidr: 0.0.0.0/0 } # anything that reaches the node, e.g. a LoadBalancer
+        ports:
+          - port: http
+            protocol: TCP
+```
+
+A database, Redis or S3 endpoint outside the selected namespaces needs a rule in `networkPolicy.egress.extra`.
 
 All other values (`persistence`, `resources`, `ingress`, `serviceMonitor`, …) are
 documented inline in [values.yaml](values.yaml). The chart does NOT bundle
