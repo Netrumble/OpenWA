@@ -178,7 +178,7 @@ jobs:
         run: npm ci
 
       - name: Run unit tests
-        run: npm test -- --coverage
+        run: npm test -- --coverage --workerIdleMemoryLimit=1GB
 
       # jest's rootDir is src/, so the repo-level script specs run on the plain node runner and were
       # absent from the tag path entirely.
