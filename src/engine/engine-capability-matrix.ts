@@ -238,6 +238,12 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     evidence:
       'baileys no getReceipts/fetchReceipts on socket or store; receipts arrive only via message-receipt.update event; wwjs Client.getMessageById (Client.js) resolves any message the page holds, then Message.getInfo (Message.js), which answers null for a received message',
   },
+  getMediaSource: {
+    wwjs: { status: 'supported' },
+    baileys: { status: 'not-available', rootCause: 'adapter-gap' },
+    evidence:
+      'wwjs Client.getMessageById (Client.js) then Message.rawData (directPath, mediaKey, hashes); baileys WAMessage carries the same fields, the adapter does not expose them',
+  },
   getProduct: {
     wwjs: { status: 'not-available', rootCause: 'library-limitation' },
     baileys: { status: 'supported' },

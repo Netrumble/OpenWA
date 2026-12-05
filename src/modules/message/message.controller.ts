@@ -1,5 +1,5 @@
 import { Controller, Post, Get, Param, Body, Query, Res, HttpCode, HttpStatus, StreamableFile } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiQuery, ApiBody } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiQuery, ApiBody, ApiExcludeEndpoint } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { retryAfterWhenBusy, storedFileAttachment } from '../../common/storage/storage-transfer';
 import { MessageService } from './message.service';
@@ -815,6 +815,19 @@ export class MessageController {
     @Param('messageId') messageId: string,
   ) {
     return this.messageService.getMessageReceipts(sessionId, chatId, messageId);
+  }
+
+  // Fork-only, for the operator's own tools: kept out of the published contract and the SDKs.
+  @ChatScoped('fenced')
+  @Capability(ApiKeyCapability.MESSAGES_READ)
+  @Get(':chatId/:messageId/mediasource')
+  @ApiExcludeEndpoint()
+  async getMediaSource(
+    @Param('sessionId') sessionId: string,
+    @Param('chatId') chatId: string,
+    @Param('messageId') messageId: string,
+  ) {
+    return this.messageService.getMediaSource(sessionId, chatId, messageId);
   }
 
   // Three path segments, so it never collides with `:chatId/history` (two) regardless of

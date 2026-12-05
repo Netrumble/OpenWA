@@ -18,6 +18,7 @@ import {
   PollInput,
   ContactCard,
   MessageReaction,
+  MediaSource,
   MessageReceipts,
   Label,
   Channel,
@@ -680,6 +681,10 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
 
   getMessageReceipts(chatId: string, messageId: string): Promise<MessageReceipts> {
     return this.messaging.getMessageReceipts(chatId, messageId);
+  }
+
+  getMediaSource(chatId: string, messageId: string): Promise<MediaSource> {
+    return this.messaging.getMediaSource(chatId, messageId);
   }
 
   // Labels (Phase 3) - WhatsApp Business only

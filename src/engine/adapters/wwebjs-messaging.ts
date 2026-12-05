@@ -9,6 +9,7 @@ import {
   MessageContact,
   MessageReaction,
   MessageReceiptParticipant,
+  MediaSource,
   MessageReceipts,
   MessageResult,
   PollInput,
@@ -1233,6 +1234,38 @@ export class WwebjsMessaging {
       played: mapReceipts(info.played),
       playedRemaining: typeof info.playedRemaining === 'number' ? info.playedRemaining : undefined,
     };
+  }
+
+  /**
+   * The address and key of a message's media, read from the message WhatsApp Web already holds: no
+   * download, so the size of the file does not matter. Any message of the named chat, sent or received:
+   * the route is chat-fenced, so a key reaches only the chats it is allowed.
+   */
+  async getMediaSource(chatId: string, messageId: string): Promise<MediaSource> {
+    this.host.ensureReady();
+    if (!SERIALIZED_MESSAGE_ID.test(messageId)) throw new MessageNotFoundError(messageId, chatId);
+    const raw = await this.withPage('getMediaSource', async () => {
+      const message = await this.client().getMessageById(messageId);
+      if (!message || !(await this.isInChat(message, chatId))) {
+        throw new MessageNotFoundError(messageId, chatId);
+      }
+      return (message as unknown as { rawData?: Record<string, unknown> }).rawData ?? {};
+    });
+    const text = (key: string): string => (typeof raw[key] === 'string' ? raw[key] : '');
+    const source = {
+      directPath: text('directPath'),
+      mediaKey: text('mediaKey'),
+      filehash: text('filehash'),
+      encFilehash: text('encFilehash'),
+      type: text('type'),
+      mimetype: text('mimetype') || undefined,
+      filename: text('filename') || undefined,
+      size: typeof raw.size === 'number' ? raw.size : undefined,
+    };
+    if (!source.directPath.startsWith('/') || !source.mediaKey || !source.filehash || !source.encFilehash) {
+      throw new MessageNotFoundError(messageId, chatId);
+    }
+    return source;
   }
 
   /**

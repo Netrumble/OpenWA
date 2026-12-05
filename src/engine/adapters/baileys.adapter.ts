@@ -38,6 +38,7 @@ import {
   LocationInput,
   MediaInput,
   MessageReaction,
+  MediaSource,
   MessageReceipts,
   MessageResult,
   PaginatedProducts,
@@ -713,6 +714,10 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   getMessageReceipts(_chatId: string, _messageId: string): Promise<MessageReceipts> {
     return this.unsupported('getMessageReceipts');
+  }
+
+  getMediaSource(_chatId: string, _messageId: string): Promise<MediaSource> {
+    return this.unsupported('getMediaSource');
   }
 
   // Baileys exposes label WRITES only — chats.d.ts has addLabel/addChatLabel/removeChatLabel

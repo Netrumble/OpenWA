@@ -1387,6 +1387,19 @@ export interface MessagingCapability {
   forwardMessage(fromChatId: string, toChatId: string, messageId: string): Promise<MessageResult>;
 }
 
+export interface MediaSource {
+  directPath: string;
+  mediaKey: string;
+  /** Base64 SHA-256 of the decrypted file. */
+  filehash: string;
+  /** Base64 SHA-256 of the encrypted file. */
+  encFilehash: string;
+  type: string;
+  mimetype?: string;
+  filename?: string;
+  size?: number;
+}
+
 /**
  * Operations on messages that already exist: delete, edit, star, pin, and the reaction surface.
  *
@@ -1403,6 +1416,12 @@ export interface MessageOperationsCapability {
    * Returns delivery, read, and played participant lists with timestamps.
    */
   getMessageReceipts(chatId: string, messageId: string): Promise<MessageReceipts>;
+
+  /**
+   * Where a message's encrypted media can be fetched and the key that opens it, so a caller can stream a
+   * file too large to pass through the page. Nothing is downloaded here. Any message of the named chat (the route is chat-fenced).
+   */
+  getMediaSource(chatId: string, messageId: string): Promise<MediaSource>;
 
   /**
    * Delete a message. Resolves the id the engine keys the deleted message by, when it reports one, so the caller can
