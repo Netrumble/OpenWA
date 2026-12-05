@@ -141,6 +141,7 @@ describe('role of every message and session route', () => {
     getChatHistory: OPEN,
     getReactions: OPEN,
     getReceipts: OPEN,
+    getMediaSource: OPEN, // fork-only: chat-fenced, MESSAGES_READ
     getChatMedia: OPEN,
     deleteMessage: ApiKeyRole.OPERATOR,
     votePoll: ApiKeyRole.OPERATOR,
